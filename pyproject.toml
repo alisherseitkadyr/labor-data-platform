@@ -89,6 +89,11 @@ ignore = [
     "PLR2004", # магические числа в ассертах читаемы
 ]
 
+[tool.ruff.lint.pylint]
+# Ingest-функции инжектят зависимости через keyword-only аргументы:
+# клиент, writer, конфиг, статистику. Дефолтные 5 тут только плодят обёртки.
+max-args = 9
+
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 

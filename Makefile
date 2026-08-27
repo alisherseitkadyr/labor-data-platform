@@ -51,6 +51,14 @@ test: ## Прогнать тесты с покрытием (без сетевы�
 
 check: lint typecheck test ## Всё, что гоняет CI
 
+##@ Данные
+
+DATE ?= $(shell date +%F)
+OUT ?= ./data
+
+ingest: .env ## Забрать вакансии hh за дату (make ingest DATE=2026-08-27)
+	set -a && . ./.env && set +a && $(UV) run kz-labor ingest --date $(DATE) --out $(OUT)
+
 ##@ Прочее
 
 .env: ## Создать .env из шаблона, если его нет
@@ -61,4 +69,4 @@ help: ## Показать этот список
 	/^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 } \
 	/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
 
-.PHONY: up up-core down ps logs clean install fmt lint typecheck test check help
+.PHONY: up up-core down ps logs clean install fmt lint typecheck test check ingest help

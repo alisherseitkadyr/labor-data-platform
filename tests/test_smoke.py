@@ -18,6 +18,12 @@ def test_cli_help_runs():
     assert "kz-labor" in result.output
 
 
+def test_ingest_command_is_registered():
+    result = runner.invoke(app, ["ingest", "--help"])
+    assert result.exit_code == 0, result.output
+    assert "--date" in result.output
+
+
 def test_cli_without_args_shows_help():
     result = runner.invoke(app, [])
     # no_args_is_help печатает help и выходит с кодом 2 — это поведение click.
