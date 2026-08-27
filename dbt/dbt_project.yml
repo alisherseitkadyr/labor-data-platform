@@ -1,0 +1,37 @@
+name: kz_labor
+version: "0.1.0"
+config-version: 2
+
+profile: kz_labor
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets: ["target", "dbt_packages", "logs"]
+
+models:
+  kz_labor:
+    # staging — тонкий слой над bronze (s3()), материализуется вью: дешевле пересобирать.
+    staging:
+      +schema: staging
+      +materialized: view
+    # silver — очищенные бизнес-сущности, полная пересборка снапшота за дату.
+    silver:
+      +schema: silver
+      +materialized: table
+    # gold — витрины под Metabase.
+    gold:
+      +schema: gold
+      +materialized: table
+
+seeds:
+  kz_labor:
+    +schema: seeds
+
+vars:
+  # Инвариант 4: границы партиций считаются в Asia/Almaty.
+  platform_timezone: "Asia/Almaty"

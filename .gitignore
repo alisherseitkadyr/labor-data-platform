@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Инструменты
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Секреты
+.env
+*.pem
+
+# dbt
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+
+# Airflow
+airflow/logs/
+airflow/plugins/
+
+# Локальные данные
+data/
+*.parquet
+!seeds/**/*.parquet
+
+# Редакторы и ОС
+.idea/
+.vscode/
+.DS_Store

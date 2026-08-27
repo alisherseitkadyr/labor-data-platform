@@ -1,0 +1,7 @@
+<clickhouse>
+    <!-- Дефолтный уровень trace заливает docker logs; для локального стека хватает warning. -->
+    <logger>
+        <level>warning</level>
+        <console>true</console>
+    </logger>
+</clickhouse>

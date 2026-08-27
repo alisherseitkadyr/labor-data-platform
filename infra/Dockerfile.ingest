@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+# --- builder: зависимости ставит uv, в рантайм уезжает только готовый venv -----
+FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim AS builder
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/app/.venv
+
+WORKDIR /app
+
+# Сначала только манифесты — слой с зависимостями кэшируется отдельно от кода.
+COPY pyproject.toml README.md ./
+COPY uv.loc[k] ./
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --no-dev --no-install-project
+
+COPY src ./src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --no-dev
+
+# --- runtime -------------------------------------------------------------------
+FROM python:3.12-slim-bookworm AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Almaty \
+    PATH="/app/.venv/bin:$PATH"
+
+RUN groupadd --system --gid 1001 app \
+ && useradd --system --uid 1001 --gid app --home /app --no-log-init app
+
+WORKDIR /app
+
+COPY --from=builder --chown=app:app /app/.venv /app/.venv
+COPY --chown=app:app src /app/src
+
+USER app
+
+ENTRYPOINT ["kz-labor"]
+CMD ["--help"]
