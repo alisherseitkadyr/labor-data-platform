@@ -3,42 +3,58 @@
 import pytest
 from pydantic import ValidationError
 
-from kz_labor.ingest.models import VacancySearchResponse, VacancyShort
-from tests.ingest.factories import search_response, vacancy_item
+from labor_market.ingest.models import Vacancy, VacancyResponse
+from tests.ingest.factories import response, vacancy
 
 
-def test_parses_search_response():
-    parsed = VacancySearchResponse.model_validate(search_response([vacancy_item("1")], found=1))
-    assert parsed.found == 1
-    assert parsed.items[0].id == "1"
-    assert parsed.items[0].area.name == "Алматы"
+def test_parses_response_envelope():
+    parsed = VacancyResponse.model_validate(response([vacancy("a")], total=1))
+    assert parsed.status == "200"
+    assert parsed.meta.total == 1
+    assert parsed.results.vacancies[0].vacancy.region.region_code == "7700000000000"
 
 
-def test_salary_from_is_aliased():
-    vacancy = VacancyShort.model_validate(vacancy_item("1"))
-    assert vacancy.salary is not None
-    assert vacancy.salary.from_ == 500000
+def test_hyphenated_keys_are_aliased_not_renamed():
+    parsed = Vacancy.model_validate(vacancy("a"))
+    assert parsed.job_name == "Инженер-технолог a"
+    assert parsed.creation_date.isoformat() == "2026-08-26"
+    assert parsed.company is not None
+    assert parsed.company.hr_agency is False
+    # В дампе ключи остаются как у источника.
+    assert "job-name" in parsed.model_dump(by_alias=True)
+    assert "hr-agency" in parsed.model_dump(by_alias=True)["company"]
+
+
+def test_keeps_both_salary_forms():
+    parsed = Vacancy.model_validate(vacancy("a"))
+    # Строка и разобранные числа сохраняются рядом: в фазе 3 они сверяются.
+    assert parsed.salary == "от 90000"
+    assert parsed.salary_min == 90000
+    assert parsed.salary_max is None
+
+
+def test_experience_accepts_both_shapes():
+    # Источник отдаёт и число, и строку вроде "от 0" — ломаться нельзя ни на чём.
+    assert Vacancy.model_validate(vacancy("a") | {"requirement": {"experience": 2}})
+    loose = Vacancy.model_validate(vacancy("a") | {"requirement": {"experience": "от 0"}})
+    assert loose.requirement is not None
+    assert loose.requirement.experience == "от 0"
 
 
 def test_unknown_field_survives_instead_of_breaking():
-    payload = vacancy_item("1") | {"brand_new_field": {"nested": 1}}
-    vacancy = VacancyShort.model_validate(payload)
-    assert vacancy.model_dump()["brand_new_field"] == {"nested": 1}
+    parsed = Vacancy.model_validate(vacancy("a") | {"brand_new_field": {"nested": 1}})
+    assert parsed.model_dump()["brand_new_field"] == {"nested": 1}
 
 
 def test_missing_required_field_names_the_field():
-    payload = vacancy_item("1")
-    del payload["published_at"]
-    with pytest.raises(ValidationError, match="published_at"):
-        VacancyShort.model_validate(payload)
+    payload = vacancy("a")
+    del payload["region"]
+    with pytest.raises(ValidationError, match="region"):
+        Vacancy.model_validate(payload)
 
 
-def test_wrong_type_names_the_field():
-    payload = vacancy_item("1") | {"area": "Алматы"}
-    with pytest.raises(ValidationError, match="area"):
-        VacancyShort.model_validate(payload)
-
-
-def test_anonymous_employer_is_not_an_error():
-    payload = vacancy_item("1") | {"employer": {"name": "Скрытый"}}
-    assert VacancyShort.model_validate(payload).employer is not None
+def test_missing_total_is_a_contract_break():
+    payload = response([], total=0)
+    del payload["meta"]["total"]
+    with pytest.raises(ValidationError, match="total"):
+        VacancyResponse.model_validate(payload)

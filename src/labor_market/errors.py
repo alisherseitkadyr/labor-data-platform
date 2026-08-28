@@ -1,15 +1,15 @@
 """Иерархия исключений платформы. Голый Exception не используется."""
 
 
-class KzLaborError(Exception):
+class LaborMarketError(Exception):
     """Базовое исключение платформы."""
 
 
-class ConfigError(KzLaborError):
+class ConfigError(LaborMarketError):
     """Некорректная или отсутствующая конфигурация."""
 
 
-class IngestError(KzLaborError):
+class IngestError(LaborMarketError):
     """Базовая ошибка слоя ingest."""
 
 
@@ -38,6 +38,19 @@ class RateLimitedError(TransientHTTPError):
     def __init__(self, url: str, retry_after: float | None = None) -> None:
         super().__init__(429, url)
         self.retry_after = retry_after
+
+
+class SourceReportedError(TransientHTTPError):
+    """HTTP 200, но в теле `status` не 200.
+
+    trudvsem сообщает об ошибках телом ответа, а не кодом. Без этой проверки
+    пайплайн примет ошибку за успешную пустую выгрузку.
+    """
+
+    def __init__(self, url: str, status: str) -> None:
+        super().__init__(200, url)
+        self.reported_status = status
+        self.args = (f"{url} вернул HTTP 200 с status={status!r} в теле",)
 
 
 class SourceUnavailableError(IngestError):

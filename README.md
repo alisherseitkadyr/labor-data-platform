@@ -1,8 +1,9 @@
-# Kazakhstan Labor Market Data Platform
+# Labor Market Data Platform
 
-A batch data platform that ingests job postings from the hh.ru API and daily FX
-rates from the National Bank of Kazakhstan into MinIO, models them in ClickHouse
-with dbt, and serves the marts through Metabase — orchestrated by Airflow.
+A batch data platform that ingests job postings from the trudvsem.ru open data
+API and daily FX rates from the National Bank of Kazakhstan into MinIO, models
+them in ClickHouse with dbt, and serves the marts through Metabase —
+orchestrated by Airflow.
 
 ## Quickstart
 
@@ -21,28 +22,39 @@ Run `make help` for the remaining targets. Airflow and Metabase land in later ph
 make ingest DATE=2026-08-27     # writes JSON Lines to ./data/<dataset>/dt=<date>/
 ```
 
-Three datasets are produced: `hh_vacancies` (search results), `hh_vacancy_details`
-(descriptions and key skills, one request per new vacancy) and `hh_reference`
-(professional roles and areas, used for dimension tables later).
+Two datasets are produced: `vacancies` (the full record — trudvsem returns
+descriptions, requirements and addresses inline, so there is no per-vacancy
+request) and `reference` (the region dictionary, used for dimension tables later).
 
-The hh search API reports `found` in full but serves at most 2000 records per
-query. A day window that exceeds that is split in half by time, then — once the
-window is down to an hour — by halves of the professional-role set, then by
-halves of the area set. Whatever still does not fit is reported as an explicit
-loss in the run statistics rather than silently dropped.
+### Working around the source
 
-### Source access: /vacancies is gated
+The API reports `meta.total` in full but serves at most 10 000 records:
+`offset` is a page number and the request fails once `offset * limit >= 10_000`.
+A day window that exceeds that is split by region first — `region_code` accepts
+exactly one value, so this is a fan-out rather than a binary split — and then in
+half by time, down to one hour. Whatever still does not fit is reported as an
+explicit loss in the run statistics rather than silently dropped.
 
-As of 2026-08-27 the search endpoints (`/vacancies`, `/employers`) sit behind
-DDoS-Guard and answer `403` to anonymous clients, while the dictionary endpoints
-(`/areas`, `/professional_roles`, `/suggests`) still answer `200`. Ingestion of
-vacancies therefore needs an hh application token; the dictionary datasets run
-without one. The client reports this case explicitly instead of retrying.
+Two source behaviours are worth knowing:
+
+- **Errors arrive as HTTP 200** with `"status":"500"` in the body. The client
+  inspects the body, and retries are triggered by its content, not by the status
+  code. Without this a request past the ceiling looks like a successful empty page.
+- **There is no region dictionary endpoint.** Region codes are `NN` followed by
+  eleven zeros, so `data/regions.csv` is generated once by probing that code
+  space (`labor-market bootstrap-regions`) and committed. Every run compares the
+  sum of per-region totals against the global total; a mismatch means a region
+  appeared outside the seed file and it needs regenerating.
 
 ### Known source limitation: backfill is not a market snapshot
 
-hh only serves vacancies that are currently open. A run for a past date therefore
-returns the vacancies published on that date **and still alive today**, not the
+The API serves the current state of each vacancy. A run for a past date therefore
+returns the vacancies modified on that date **and still present today**, not the
 market as it looked back then. Records keep both dates so downstream models can
-tell them apart: `published_at` (from the source), `_observed_date` (when we saw
+tell them apart: `date_modify` (from the source), `_observed_date` (when we saw
 it) and `_is_backfill`. Treat only same-day runs as true daily snapshots.
+
+## Decisions
+
+Why hh.ru was dropped, why not enbek.kz, and the source quirks that shaped the
+code: [docs/decisions.md](docs/decisions.md).

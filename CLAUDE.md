@@ -1,8 +1,8 @@
 # Проект
 
-Kazakhstan Labor Market Data Platform — batch data platform по рынку труда
-Казахстана. Портфолио-проект для позиции Data Engineer. Оценивается
-не объёмом кода, а тем, насколько он похож на production.
+Labor Market Data Platform — batch data platform по рынку труда.
+Портфолио-проект для позиции Data Engineer. Оценивается не объёмом кода,
+а тем, насколько он похож на production.
 
 ## Стек (не менять без обсуждения)
 
@@ -12,8 +12,12 @@ Docker Compose · GitHub Actions
 
 ## Источники
 
-- hh API: https://api.hh.ru — публичный, без ключа, area=40 (Казахстан)
+- trudvsem open data: https://opendata.trudvsem.ru/api/v1/vacancies — без
+  авторизации, User-Agent обязателен. Ошибки приходят HTTP 200 с "status" в теле.
+  Потолок выдачи 10 000 записей, offset — номер страницы.
 - Курсы валют: XML-фид Нацбанка РК (nationalbank.kz), rates по дате
+
+hh закрыт с апреля 2026, причины и альтернативы — в docs/decisions.md.
 
 ## Архитектура
 
@@ -32,7 +36,8 @@ Airflow оркестрирует цепочку. dbt НЕ стоит между 
 2. Bronze неизменяем и максимально близок к источнику. Сырой JSON payload
    сохраняется целиком. Никакой бизнес-логики в ingest.
 3. Ingestion metadata отделены от бизнес-полей префиксом `_`.
-4. Даты партиций считаются в таймзоне Asia/Almaty (UTC+5), не в UTC.
+4. Даты партиций считаются в таймзоне источника, потому что date_modify
+   приходит с +0300. Сейчас это Europe/Moscow, константа — в common/timeutils.py.
 5. Конвертация валют — по курсу на дату публикации вакансии, не на сегодня.
 6. Никакого SCD Type 2. История берётся из ежедневных снапшотов
    оконными функциями.

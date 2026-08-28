@@ -1,0 +1,39 @@
+"""Единственное место, где живёт таймзона платформы.
+
+Инвариант 4: границы суток и даты партиций считаются в таймзоне источника.
+trudvsem отдаёт `date_modify` с +0300, поэтому сутки режутся по Москве —
+иначе вакансии позднего вечера уезжают в соседнюю партицию.
+"""
+
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Final
+from zoneinfo import ZoneInfo
+
+SOURCE_TZ: Final = ZoneInfo("Europe/Moscow")
+
+
+def utc_now() -> datetime:
+    """Текущий момент в UTC, всегда aware."""
+    return datetime.now(UTC)
+
+
+def today_source(now: datetime | None = None) -> date:
+    """Сегодняшняя дата в таймзоне источника."""
+    return (now or utc_now()).astimezone(SOURCE_TZ).date()
+
+
+def ingestion_date(moment: datetime) -> date:
+    """Дата партиции, которой принадлежит момент времени."""
+    return moment.astimezone(SOURCE_TZ).date()
+
+
+def day_bounds(day: date) -> tuple[datetime, datetime]:
+    """Полуоткрытый интервал суток [00:00, 24:00) в таймзоне источника."""
+    start = datetime.combine(day, time.min, tzinfo=SOURCE_TZ)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=SOURCE_TZ)
+    return start, end
+
+
+def to_api_param(moment: datetime) -> str:
+    """Момент в формате, который принимает trudvsem: ISO 8601 в UTC с Z."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

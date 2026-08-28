@@ -13,6 +13,8 @@ class RecordWriter(Protocol):
 
     def close(self) -> None: ...
 
+    def discard(self) -> None: ...
+
 
 class JsonLinesWriter:
     """JSON Lines в `<root>/<dataset>/dt=YYYY-MM-DD/part-<run_id>.jsonl`.
@@ -45,6 +47,17 @@ class JsonLinesWriter:
             stale.unlink()
         self._temp.replace(self.target)
 
+    def discard(self) -> None:
+        """Выбросить недописанное, не трогая опубликованную партицию.
+
+        Прогон, упавший на середине, не должен подменять данные прошлого:
+        лучше остаться со вчерашней полной партицией, чем с сегодняшней рваной.
+        """
+        if self._handle is not None:
+            self._handle.close()
+            self._handle = None
+        self._temp.unlink(missing_ok=True)
+
     def __enter__(self) -> Self:
         return self
 
@@ -56,8 +69,5 @@ class JsonLinesWriter:
     ) -> None:
         if exc is None:
             self.close()
-        elif self._handle is not None:
-            # Прогон упал — не подменяем партицию наполовину записанной.
-            self._handle.close()
-            self._handle = None
-            self._temp.unlink(missing_ok=True)
+        else:
+            self.discard()

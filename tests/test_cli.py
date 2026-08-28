@@ -8,60 +8,71 @@ import httpx
 import respx
 from typer.testing import CliRunner
 
-from kz_labor.cli import app
-from tests.ingest.factories import search_response, vacancy_detail, vacancy_item
+from labor_market.cli import app
+from tests.ingest.factories import BASE_URL, response, vacancy
 
 runner = CliRunner()
-ENV = {"HH_USER_AGENT": "kz-labor-tests/0.1"}
 
 
-def hh_handler(request: httpx.Request) -> httpx.Response:
-    path = request.url.path
-    if path == "/professional_roles":
-        return httpx.Response(200, json={"categories": [{"id": "11", "name": "IT", "roles": []}]})
-    if path.startswith("/areas/"):
-        return httpx.Response(200, json={"id": "40", "name": "Казахстан", "areas": []})
-    if path.startswith("/vacancies/"):
-        return httpx.Response(200, json=vacancy_detail(path.rsplit("/", 1)[1]))
-    return httpx.Response(200, json=search_response([vacancy_item("1")], found=1))
+def env(regions_csv: Path) -> dict[str, str]:
+    return {
+        "TRUDVSEM_USER_AGENT": "labor-market-tests/0.1",
+        "TRUDVSEM_BASE_URL": BASE_URL,
+        "TRUDVSEM_REGIONS_PATH": str(regions_csv),
+    }
 
 
 @respx.mock
-def test_ingest_writes_partition_and_prints_stats(tmp_path: Path):
-    respx.route(host="api.hh.ru").mock(side_effect=hh_handler)
+def test_ingest_writes_partition_and_prints_stats(tmp_path: Path, regions_csv: Path):
+    respx.get(BASE_URL).mock(
+        return_value=httpx.Response(200, json=response([vacancy("a")], total=1))
+    )
     result = runner.invoke(
         app,
         ["ingest", "--date", "2026-08-27", "--out", str(tmp_path), "--rate", "0", "--log-json"],
-        env=ENV,
+        env=env(regions_csv),
     )
 
     assert result.exit_code == 0, result.output
     # Логи ушли в stderr, в stdout только сводка.
     summary: dict[str, Any] = json.loads(result.stdout)
     assert summary["records_written"] == 1
-    partition = tmp_path / "hh_vacancies" / "dt=2026-08-27"
-    assert len(list(partition.glob("part-*.jsonl"))) == 1
+    assert len(list((tmp_path / "vacancies" / "dt=2026-08-27").glob("part-*.jsonl"))) == 1
 
 
 @respx.mock
-def test_empty_run_exits_with_error(tmp_path: Path):
-    respx.route(host="api.hh.ru").mock(
-        side_effect=lambda request: (
-            httpx.Response(200, json=search_response([], found=0))
-            if request.url.path == "/vacancies"
-            else hh_handler(request)
-        )
-    )
+def test_empty_run_exits_with_error(tmp_path: Path, regions_csv: Path):
+    respx.get(BASE_URL).mock(return_value=httpx.Response(200, json=response([], total=0)))
     result = runner.invoke(
-        app, ["ingest", "--date", "2026-08-27", "--out", str(tmp_path), "--rate", "0"], env=ENV
+        app,
+        ["ingest", "--date", "2026-08-27", "--out", str(tmp_path), "--rate", "0"],
+        env=env(regions_csv),
     )
     assert result.exit_code == 2
 
 
-def test_missing_user_agent_fails_loudly(tmp_path: Path):
+def test_missing_user_agent_fails_loudly(tmp_path: Path, regions_csv: Path):
     result = runner.invoke(
         app,
         ["ingest", "--date", "2026-08-27", "--out", str(tmp_path)],
-        env={"HH_USER_AGENT": ""},
+        env=env(regions_csv) | {"TRUDVSEM_USER_AGENT": ""},
     )
     assert result.exit_code == 1
+
+
+def test_missing_regions_seed_fails_loudly(tmp_path: Path, regions_csv: Path):
+    result = runner.invoke(
+        app,
+        [
+            "ingest",
+            "--date",
+            "2026-08-27",
+            "--out",
+            str(tmp_path),
+            "--regions",
+            str(tmp_path / "no.csv"),
+        ],
+        env=env(regions_csv),
+    )
+    assert result.exit_code == 1
+    assert "bootstrap-regions" in result.stderr

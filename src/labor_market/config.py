@@ -3,15 +3,16 @@
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, Self
 
-from kz_labor.errors import ConfigError
+from labor_market.errors import ConfigError
 
 # Дефолты вынесены из класса: slots=True убирает атрибуты класса,
 # и обратиться к ним как к cls.base_url в from_env уже нельзя.
-DEFAULT_BASE_URL: Final = "https://api.hh.ru"
-DEFAULT_AREA_ID: Final = "40"
-DEFAULT_USER_AGENT: Final = "kz-labor-data-platform/0.1"
+DEFAULT_BASE_URL: Final = "https://opendata.trudvsem.ru/api/v1/vacancies"
+DEFAULT_REGIONS_PATH: Final = "data/regions.csv"
+DEFAULT_USER_AGENT: Final = "labor-market-data-platform/0.1"
 DEFAULT_REQUEST_TIMEOUT: Final = 30.0
 DEFAULT_RUN_TIMEOUT: Final = 3600.0
 DEFAULT_MAX_CONCURRENCY: Final = 5
@@ -40,10 +41,10 @@ def _int(env: Mapping[str, str], key: str, default: int) -> int:
 
 @dataclass(frozen=True, slots=True)
 class IngestConfig:
-    """Всё, что ingest берёт из окружения. Секреты сюда не попадают — их у hh нет."""
+    """Всё, что ingest берёт из окружения. Секретов у открытого источника нет."""
 
     base_url: str = DEFAULT_BASE_URL
-    area_id: str = DEFAULT_AREA_ID
+    regions_path: Path = Path(DEFAULT_REGIONS_PATH)
     user_agent: str = DEFAULT_USER_AGENT
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     run_timeout: float = DEFAULT_RUN_TIMEOUT
@@ -64,19 +65,19 @@ class IngestConfig:
     def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
         """Собрать конфиг из окружения; отсутствующие ключи берут дефолты."""
         src = os.environ if env is None else env
-        user_agent = src.get("HH_USER_AGENT", "").strip()
+        user_agent = src.get("TRUDVSEM_USER_AGENT", "").strip()
         if not user_agent:
-            # Без User-Agent hh отвечает 403 — падаем сразу, а не на первом запросе.
-            raise ConfigError("HH_USER_AGENT обязателен: без него hh отвечает 403")
+            # User-Agent обязателен у источника — падаем сразу, а не на первом запросе.
+            raise ConfigError("TRUDVSEM_USER_AGENT обязателен: источник требует User-Agent")
         return cls(
-            base_url=src.get("HH_API_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
-            area_id=src.get("HH_AREA_ID", DEFAULT_AREA_ID),
+            base_url=src.get("TRUDVSEM_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
+            regions_path=Path(src.get("TRUDVSEM_REGIONS_PATH", DEFAULT_REGIONS_PATH)),
             user_agent=user_agent,
-            request_timeout=_float(src, "HH_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
-            run_timeout=_float(src, "HH_RUN_TIMEOUT", DEFAULT_RUN_TIMEOUT),
-            max_concurrency=_int(src, "HH_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY),
-            requests_per_second=_float(src, "HH_RATE", DEFAULT_RATE),
-            max_attempts=_int(src, "HH_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
-            max_backoff=_float(src, "HH_MAX_BACKOFF", DEFAULT_MAX_BACKOFF),
-            max_depth=_int(src, "HH_MAX_DEPTH", DEFAULT_MAX_DEPTH),
+            request_timeout=_float(src, "TRUDVSEM_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
+            run_timeout=_float(src, "TRUDVSEM_RUN_TIMEOUT", DEFAULT_RUN_TIMEOUT),
+            max_concurrency=_int(src, "TRUDVSEM_MAX_CONCURRENCY", DEFAULT_MAX_CONCURRENCY),
+            requests_per_second=_float(src, "TRUDVSEM_RATE", DEFAULT_RATE),
+            max_attempts=_int(src, "TRUDVSEM_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
+            max_backoff=_float(src, "TRUDVSEM_MAX_BACKOFF", DEFAULT_MAX_BACKOFF),
+            max_depth=_int(src, "TRUDVSEM_MAX_DEPTH", DEFAULT_MAX_DEPTH),
         )

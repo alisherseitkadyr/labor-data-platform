@@ -27,8 +27,9 @@ dbt/dbt_packages/
 airflow/logs/
 airflow/plugins/
 
-# Локальные данные
-data/
+# Локальные данные, кроме зафиксированного справочника регионов
+data/*
+!data/regions.csv
 *.parquet
 !seeds/**/*.parquet
 

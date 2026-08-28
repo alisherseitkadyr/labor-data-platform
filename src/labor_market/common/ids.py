@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from kz_labor.common.timeutils import utc_now
+from labor_market.common.timeutils import utc_now
 
 
 def new_run_id(moment: datetime | None = None) -> str:

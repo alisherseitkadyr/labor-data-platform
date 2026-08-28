@@ -5,15 +5,15 @@ from pathlib import Path
 
 import pytest
 
-from kz_labor.ingest.writer import JsonLinesWriter
+from labor_market.ingest.writer import JsonLinesWriter
 
 
 def partition(root: Path) -> Path:
-    return root / "hh_vacancies" / "dt=2026-08-27"
+    return root / "vacancies" / "dt=2026-08-27"
 
 
 def test_writes_one_json_per_line(tmp_path: Path):
-    with JsonLinesWriter(tmp_path, "hh_vacancies", "2026-08-27", "run-1") as writer:
+    with JsonLinesWriter(tmp_path, "vacancies", "2026-08-27", "run-1") as writer:
         writer.write({"id": "1", "name": "Инженер"})
         writer.write({"id": "2", "name": "Аналитик"})
 
@@ -25,7 +25,7 @@ def test_writes_one_json_per_line(tmp_path: Path):
 
 def test_rerun_replaces_partition_instead_of_appending(tmp_path: Path):
     for run_id in ("run-1", "run-2"):
-        with JsonLinesWriter(tmp_path, "hh_vacancies", "2026-08-27", run_id) as writer:
+        with JsonLinesWriter(tmp_path, "vacancies", "2026-08-27", run_id) as writer:
             writer.write({"id": "1"})
 
     files = sorted(partition(tmp_path).glob("part-*.jsonl"))
@@ -36,7 +36,7 @@ def test_rerun_replaces_partition_instead_of_appending(tmp_path: Path):
 def test_failed_run_leaves_no_partial_file(tmp_path: Path):
     with (  # noqa: PT012 — падение должно случиться внутри writer'а
         pytest.raises(RuntimeError),
-        JsonLinesWriter(tmp_path, "hh_vacancies", "2026-08-27", "run-1") as writer,
+        JsonLinesWriter(tmp_path, "vacancies", "2026-08-27", "run-1") as writer,
     ):
         writer.write({"id": "1"})
         raise RuntimeError("прогон упал")
@@ -46,5 +46,5 @@ def test_failed_run_leaves_no_partial_file(tmp_path: Path):
 
 
 def test_writer_without_writes_creates_nothing(tmp_path: Path):
-    JsonLinesWriter(tmp_path, "hh_vacancies", "2026-08-27", "run-1").close()
+    JsonLinesWriter(tmp_path, "vacancies", "2026-08-27", "run-1").close()
     assert not partition(tmp_path).exists()

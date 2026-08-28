@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from kz_labor.ingest.window import Action
+from labor_market.ingest.window import Action
 
 
 @dataclass(slots=True)
@@ -29,6 +29,9 @@ class RunStats:
 
     http_errors: Counter[int] = field(default_factory=Counter)
     retries: int = 0
+    # meta.total поменялся между страницами одного окна: источник живой,
+    # выгрузку это не ломает, но знать об этом надо.
+    total_drift: int = 0
 
     estimated_loss: int = 0
     lost_windows: list[str] = field(default_factory=list)
@@ -60,6 +63,7 @@ class RunStats:
             "details_failed": self.details_failed,
             "http_errors": {str(code): count for code, count in self.http_errors.items()},
             "retries": self.retries,
+            "total_drift": self.total_drift,
             "estimated_loss": self.estimated_loss,
             "lost_windows": self.lost_windows,
         }

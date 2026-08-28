@@ -43,7 +43,7 @@ lint: ## Проверить стиль без изменения файлов
 	$(UV) run ruff format --check src tests
 	$(UV) run ruff check src tests
 
-typecheck: ## Прогнать mypy --strict по пакету kz_labor
+typecheck: ## Прогнать mypy --strict по пакету labor_market
 	$(UV) run mypy
 
 test: ## Прогнать тесты с покрытием (без сетевых вызовов)
@@ -57,7 +57,7 @@ DATE ?= $(shell date +%F)
 OUT ?= ./data
 
 ingest: .env ## Забрать вакансии hh за дату (make ingest DATE=2026-08-27)
-	set -a && . ./.env && set +a && $(UV) run kz-labor ingest --date $(DATE) --out $(OUT)
+	set -a && . ./.env && set +a && $(UV) run labor-market ingest --date $(DATE) --out $(OUT)
 
 ##@ Прочее
 
