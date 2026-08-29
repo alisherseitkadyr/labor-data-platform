@@ -49,15 +49,19 @@ typecheck: ## Прогнать mypy --strict по пакету labor_market
 test: ## Прогнать тесты с покрытием (без сетевых вызовов)
 	$(UV) run pytest --cov --cov-report=term-missing
 
+test-integration: .env ## Тесты против живого MinIO (нужен make up-core)
+	set -a && . ./.env && set +a && $(UV) run pytest -m integration -q
+
 check: lint typecheck test ## Всё, что гоняет CI
 
 ##@ Данные
 
 DATE ?= $(shell date +%F)
-OUT ?= ./data
+# Готовая партиция пропускается по умолчанию; FLAGS="--force" перезаливает.
+FLAGS ?=
 
-ingest: .env ## Забрать вакансии hh за дату (make ingest DATE=2026-08-27)
-	set -a && . ./.env && set +a && $(UV) run labor-market ingest --date $(DATE) --out $(OUT)
+ingest: .env ## Забрать вакансии за дату в bronze (make ingest DATE=2026-08-27)
+	set -a && . ./.env && set +a && $(UV) run labor-market ingest --date $(DATE) $(FLAGS)
 
 ##@ Прочее
 
@@ -69,4 +73,4 @@ help: ## Показать этот список
 	/^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 } \
 	/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
 
-.PHONY: up up-core down ps logs clean install fmt lint typecheck test check ingest help
+.PHONY: up up-core down ps logs clean install fmt lint typecheck test test-integration check ingest help

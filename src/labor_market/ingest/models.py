@@ -73,6 +73,8 @@ class Vacancy(TrudvsemModel):
     salary: str | None = None
     salary_min: int | None = None
     salary_max: int | None = None
+    # Приходит с кавычками-ёлочками («руб.»), нормализация — дело silver.
+    currency: str | None = None
 
     job_name: str | None = Field(default=None, alias="job-name")
     schedule: str | None = None

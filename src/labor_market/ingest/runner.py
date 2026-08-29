@@ -7,13 +7,14 @@ Runner не знает ни про MinIO, ни про Parquet: он пишет �
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any, Final
 
 import structlog
 
+from labor_market.bronze.writer import RecordWriter
 from labor_market.common.ids import new_run_id
 from labor_market.common.timeutils import day_bounds, today_source, utc_now
 from labor_market.config import IngestConfig
@@ -28,7 +29,6 @@ from labor_market.ingest.window import (
     decide,
     pages_for,
 )
-from labor_market.ingest.writer import RecordWriter
 
 log: structlog.typing.FilteringBoundLogger = structlog.get_logger(__name__)
 
@@ -132,13 +132,29 @@ async def ingest_day(
             writer.discard()
         raise
     else:
-        for writer in writers.values():
-            writer.close()
+        _publish_all(writers.values())
     finally:
         run_stats.finished_at = utc_now()
 
     log.info("ingest.finished", **run_stats.as_log_kwargs())
     return run_stats
+
+
+def _publish_all(writers: Iterable[RecordWriter]) -> None:
+    """Опубликовать собранные датасеты.
+
+    Публикация каждого атомарна по отдельности, но если она сорвалась на одном,
+    остальные не должны оставить после себя стейджинг: их данные уже неактуальны.
+    """
+    pending = list(writers)
+    while pending:
+        writer = pending.pop(0)
+        try:
+            writer.close()
+        except BaseException:
+            for rest in pending:
+                rest.discard()
+            raise
 
 
 async def _walk_windows(
