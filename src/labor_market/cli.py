@@ -97,10 +97,9 @@ def ingest(
         typer.secho(f"ingest не выполнен: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
+    # Пустой прогон при непустом источнике ловит сам runner: он должен успеть
+    # выбросить временную партицию, а не сообщать об этом постфактум.
     typer.echo(json.dumps(stats.as_log_kwargs(), ensure_ascii=False, indent=2))
-    if stats.records_written == 0:
-        typer.secho("не записано ни одной вакансии", fg=typer.colors.RED, err=True)
-        raise typer.Exit(code=2)
 
 
 @app.command("bootstrap-regions")

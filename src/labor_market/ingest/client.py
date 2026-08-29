@@ -8,14 +8,14 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
 import structlog
 from pydantic import BaseModel, ValidationError
-from tenacity import AsyncRetrying, RetryCallState, retry_if_exception_type, stop_after_attempt
+from tenacity import AsyncRetrying, RetryCallState, stop_after_attempt
 from tenacity.wait import wait_base, wait_exponential_jitter
 
 from labor_market.common.timeutils import to_api_param, utc_now
@@ -34,6 +34,10 @@ from labor_market.ingest.window import PAGE_LIMIT, Window
 log: structlog.typing.FilteringBoundLogger = structlog.get_logger(__name__)
 
 OK_STATUS = "200"
+# Источник понимает секунды, поэтому шаг сдвига правой границы — секунда.
+BOUND_EPSILON = timedelta(seconds=1)
+# Ошибка в теле, повторённая дважды подряд, детерминирована: дальше пробовать нечего.
+SOURCE_ERROR_ATTEMPTS = 2
 HTTP_TOO_MANY_REQUESTS = 429
 HTTP_SERVER_ERROR = 500
 HTTP_BAD_REQUEST = 400
@@ -152,13 +156,16 @@ class TrudvsemClient:
         return SearchPage(self._validate(VacancyResponse, payload, self._base_url), payload)
 
     def _search_params(self, window: Window, offset: int, limit: int) -> dict[str, Any]:
-        # Границы окна полуоткрытые: modifiedTo эксклюзивен у нас, поэтому
-        # передаём его как есть — вакансия на стыке не попадёт в два окна.
+        # Обе границы у источника ВКЛЮЧИТЕЛЬНЫЕ: запрос [T, T] возвращает записи,
+        # изменённые ровно в T (проверено живыми запросами). Окна у нас
+        # полуоткрытые [start, end), поэтому правую границу сдвигаем на секунду
+        # назад — иначе запись на стыке попадает и в это окно, и в следующее,
+        # а на стыке суток ещё и в две разные партиции, где дедуп её не поймает.
         params: dict[str, Any] = {
             "limit": limit,
             "offset": offset,
             "modifiedFrom": to_api_param(window.start),
-            "modifiedTo": to_api_param(window.end),
+            "modifiedTo": to_api_param(window.end - BOUND_EPSILON),
         }
         if window.region_code is not None:
             # Ровно одно значение: повтор параметра даёт status 500,
@@ -178,7 +185,7 @@ class TrudvsemClient:
             wait=WaitRetryAfter(
                 wait_exponential_jitter(initial=1.0, max=self._max_backoff), self._max_backoff
             ),
-            retry=retry_if_exception_type((TransientHTTPError, httpx.TransportError)),
+            retry=self._should_retry,
             before_sleep=self._on_retry,
             sleep=self._sleep,
             reraise=True,
@@ -190,6 +197,20 @@ class TrudvsemClient:
                 f"trudvsem не ответил за {self._max_attempts} попыток: {exc}"
             ) from exc
         return payload
+
+    def _should_retry(self, retry_state: RetryCallState) -> bool:
+        """Транспорт и 5xx повторяем до упора, ошибку в теле — ровно один раз.
+
+        `status` в теле источник отдаёт и на временный сбой, и на заведомо
+        неверный запрос (например, offset за потолком). Различить их можно
+        только повтором: если второй ответ такой же, ошибка детерминированная
+        и остальные попытки только жгут время.
+        """
+        outcome = retry_state.outcome
+        exc = outcome.exception() if outcome is not None else None
+        if isinstance(exc, SourceReportedError):
+            return retry_state.attempt_number < SOURCE_ERROR_ATTEMPTS
+        return isinstance(exc, TransientHTTPError | httpx.TransportError)
 
     def _on_retry(self, retry_state: RetryCallState) -> None:
         if self._stats is not None:

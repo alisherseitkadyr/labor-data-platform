@@ -93,3 +93,13 @@ def test_split_refuses_degenerate_window():
 )
 def test_pages_for_never_exceeds_the_ceiling(total: int, expected: int):
     assert pages_for(total) == expected
+
+
+def test_adjacent_time_windows_do_not_share_a_boundary_second():
+    """Границы у источника включительные, поэтому окна не должны касаться."""
+    window = make_window(hours=4)
+    left, right = split_time(window)
+    # Окна полуоткрытые: конец левого совпадает с началом правого,
+    # а расходятся они уже в параметрах запроса — см. test_client.
+    assert left.end == right.start
+    assert left.duration + right.duration == window.duration

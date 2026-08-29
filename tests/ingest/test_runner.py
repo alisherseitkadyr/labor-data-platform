@@ -12,7 +12,7 @@ import pytest
 import respx
 
 from labor_market.config import IngestConfig
-from labor_market.errors import IngestError
+from labor_market.errors import IngestError, SourceUnavailableError
 from labor_market.ingest.client import RateLimiter, TrudvsemClient
 from labor_market.ingest.regions import RegionRef
 from labor_market.ingest.runner import (
@@ -166,7 +166,9 @@ async def test_fans_out_by_region_then_deduplicates(
     assert stats.windows_processed == len(regions)
     assert stats.records_fetched == 2 * len(regions)
     assert stats.records_written == 2
-    assert stats.duplicates == 2 * (len(regions) - 1)
+    # Дубли между окнами: одна и та же вакансия пришла из разных регионов.
+    assert stats.duplicates_across_windows == 2 * (len(regions) - 1)
+    assert stats.duplicates_within_window == 0
     assert len(read_dataset(tmp_path, DATASET_VACANCIES)) == 2
 
 
@@ -236,7 +238,9 @@ async def test_region_outside_seed_is_reported_as_loss(
         if "region_code" not in params:
             return 30_000, []
         # Сумма по регионам меньше глобального total — значит есть регион вне seed.
-        return 100, ["a"]
+        # Записи отдаём ровно по total, чтобы недобор не подмешивался в потери.
+        code = params["region_code"]
+        return 100, [f"{code}-{index}" for index in range(100)]
 
     respx.get(BASE_URL).mock(side_effect=handler(reply))
     async with httpx.AsyncClient() as http:
@@ -391,6 +395,248 @@ async def test_run_timeout_is_reported_not_traced(
                 client=make_client(http, impatient),
                 writer_factory=writers(tmp_path),
                 config=impatient,
+                regions=regions,
+                now=NOW,
+            )
+
+    assert list((tmp_path / DATASET_VACANCIES).glob("**/*.jsonl")) == []
+
+
+@respx.mock
+async def test_undercount_against_fixed_total_is_reported_as_loss(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Источник обещал 250, отдал 150 — сто строк потеряно молча, если не сверять."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        # Третья страница пустая, хотя total обещает три полные.
+        ids = [] if offset == 2 else [f"{offset}-{index}" for index in range(100)]
+        return httpx.Response(200, json=response([vacancy(item) for item in ids], total=250))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    assert stats.records_written == 200
+    assert stats.estimated_loss == 50
+    assert any("недобор" in window for window in stats.lost_windows)
+
+
+@respx.mock
+async def test_overcount_against_fixed_total_gets_its_own_counter(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Источник отдал больше, чем обещал: данные не теряются, но индекс плывёт."""
+
+    def route(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        ids = [f"{offset}-{index}" for index in range(100)]
+        return httpx.Response(200, json=response([vacancy(item) for item in ids], total=150))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    # Две страницы по 100 при обещанных 150.
+    assert stats.records_over_total == 50
+    assert stats.estimated_loss == 0
+    assert stats.lost_windows == []
+
+
+@respx.mock
+async def test_duplicate_inside_one_window_is_counted_separately(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Сдвиг индекса между страницами одного окна — не то же, что перекрытие окон."""
+
+    def route(_: httpx.Request) -> httpx.Response:
+        # Обе страницы отдают одни и те же id.
+        ids = [f"dup-{index}" for index in range(100)]
+        return httpx.Response(200, json=response([vacancy(item) for item in ids], total=200))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    assert stats.duplicates_within_window == 100
+    assert stats.duplicates_across_windows == 0
+    assert stats.records_written == 100
+    assert stats.estimated_loss == 100
+
+
+@respx.mock
+async def test_empty_result_with_nonzero_total_fails_the_run(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Пустой ответ при непустом источнике — сбой, а не пустой день."""
+    respx.get(BASE_URL).mock(side_effect=handler(lambda _: (500, [])))
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(SourceUnavailableError, match="не отдал ни одной"):
+            await ingest_day(
+                DAY,
+                client=make_client(http, config),
+                writer_factory=writers(tmp_path),
+                config=config,
+                regions=regions,
+                now=NOW,
+            )
+
+    # Партиция не опубликована — старые данные, если они были, остались на месте.
+    assert list((tmp_path / DATASET_VACANCIES).glob("**/*.jsonl")) == []
+
+
+@respx.mock
+async def test_genuinely_empty_day_is_not_an_error(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """total=0 — это законный пустой день, падать не на чем."""
+    respx.get(BASE_URL).mock(side_effect=handler(lambda _: (0, [])))
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    assert stats.records_written == 0
+
+
+@respx.mock
+async def test_region_total_drift_is_not_reported_as_loss(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Сумма по регионам больше глобальной — дрейф источника, а не пропущенный регион."""
+
+    def reply(params: httpx.QueryParams) -> tuple[int, list[str]]:
+        if "region_code" not in params:
+            return 10_001, []  # чуть выше потолка, чтобы окно разделилось по регионам
+        code = params["region_code"]
+        return 3_400, [f"{code}-{index}" for index in range(100)]
+
+    respx.get(BASE_URL).mock(side_effect=handler(reply))
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    # 3 региона по 3400 против глобальных 10 001: сумма больше — это дрейф total,
+    # а не пропущенный регион. Фантомной записи о потере быть не должно.
+    assert not any("вне справочника" in window for window in stats.lost_windows)
+
+
+@respx.mock
+async def test_pages_of_one_window_are_fetched_in_parallel(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """RateLimit наконец работает: страницы одного окна идут одновременно."""
+    in_flight = 0
+    peak = 0
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.02)
+        in_flight -= 1
+        offset = int(request.url.params["offset"])
+        ids = [f"{offset}-{index}" for index in range(100)]
+        return httpx.Response(200, json=response([vacancy(item) for item in ids], total=500))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        stats = await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    assert peak > 1
+    assert stats.pages_fetched == 5
+    assert stats.records_written == 500
+
+
+@respx.mock
+async def test_pages_are_written_in_offset_order(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Порядок в файле не должен зависеть от того, кто ответил первым."""
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        # Поздние страницы отвечают быстрее ранних.
+        await asyncio.sleep(0.05 - offset * 0.01)
+        return httpx.Response(200, json=response([vacancy(f"p{offset}")], total=400))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        await ingest_day(
+            DAY,
+            client=make_client(http, config),
+            writer_factory=writers(tmp_path),
+            config=config,
+            regions=regions,
+            now=NOW,
+        )
+
+    written = [record["_source_id"] for record in read_dataset(tmp_path, DATASET_VACANCIES)]
+    assert written == ["p0", "p1", "p2", "p3"]
+
+
+@respx.mock
+async def test_failing_page_does_not_orphan_sibling_requests(
+    tmp_path: Path, config: IngestConfig, regions: tuple[RegionRef, ...]
+):
+    """Падение одной страницы не должно оставлять соседние задачи без присмотра."""
+
+    async def route(request: httpx.Request) -> httpx.Response:
+        offset = int(request.url.params["offset"])
+        await asyncio.sleep(0.01)
+        if offset == 2:
+            return httpx.Response(400)
+        ids = [f"{offset}-{index}" for index in range(100)]
+        return httpx.Response(200, json=response([vacancy(item) for item in ids], total=500))
+
+    respx.get(BASE_URL).mock(side_effect=route)
+    async with httpx.AsyncClient() as http:
+        with pytest.raises(IngestError):
+            await ingest_day(
+                DAY,
+                client=make_client(http, config),
+                writer_factory=writers(tmp_path),
+                config=config,
                 regions=regions,
                 now=NOW,
             )

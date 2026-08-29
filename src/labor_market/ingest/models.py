@@ -93,7 +93,9 @@ class VacancyEntry(TrudvsemModel):
 
 
 class Results(TrudvsemModel):
-    vacancies: list[VacancyEntry] = Field(default_factory=list)
+    # Без default: пропавший или переименованный ключ обязан ломать валидацию,
+    # а не превращаться в пустую успешную выгрузку.
+    vacancies: list[VacancyEntry]
 
 
 class Meta(TrudvsemModel):
@@ -111,4 +113,4 @@ class VacancyResponse(TrudvsemModel):
     status: str
     request: ApiRequest | None = None
     meta: Meta
-    results: Results = Field(default_factory=Results)
+    results: Results

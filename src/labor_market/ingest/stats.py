@@ -23,9 +23,12 @@ class RunStats:
 
     records_fetched: int = 0
     records_written: int = 0
-    duplicates: int = 0
-    details_fetched: int = 0
-    details_failed: int = 0
+    # Разные явления: внутри окна дубль означает сдвиг индекса источника между
+    # страницами, между окнами — перекрытие границ разбиения.
+    duplicates_within_window: int = 0
+    duplicates_across_windows: int = 0
+    # Окно отдало больше уникальных записей, чем обещал его total.
+    records_over_total: int = 0
 
     http_errors: Counter[int] = field(default_factory=Counter)
     retries: int = 0
@@ -58,9 +61,9 @@ class RunStats:
             "pages_fetched": self.pages_fetched,
             "records_fetched": self.records_fetched,
             "records_written": self.records_written,
-            "duplicates": self.duplicates,
-            "details_fetched": self.details_fetched,
-            "details_failed": self.details_failed,
+            "duplicates_within_window": self.duplicates_within_window,
+            "duplicates_across_windows": self.duplicates_across_windows,
+            "records_over_total": self.records_over_total,
             "http_errors": {str(code): count for code, count in self.http_errors.items()},
             "retries": self.retries,
             "total_drift": self.total_drift,

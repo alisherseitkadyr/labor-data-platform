@@ -58,3 +58,25 @@ def test_missing_total_is_a_contract_break():
     del payload["meta"]["total"]
     with pytest.raises(ValidationError, match="total"):
         VacancyResponse.model_validate(payload)
+
+
+def test_missing_vacancies_key_is_a_contract_break():
+    """Переименование ключа обязано ломать валидацию, а не давать пустой успех."""
+    payload = response([vacancy("a")], total=1)
+    del payload["results"]["vacancies"]
+    with pytest.raises(ValidationError, match="vacancies"):
+        VacancyResponse.model_validate(payload)
+
+
+def test_renamed_collection_is_a_contract_break():
+    payload = response([vacancy("a")], total=1)
+    payload["results"]["items"] = payload["results"].pop("vacancies")
+    with pytest.raises(ValidationError, match="vacancies"):
+        VacancyResponse.model_validate(payload)
+
+
+def test_missing_results_is_a_contract_break():
+    payload = response([], total=0)
+    del payload["results"]
+    with pytest.raises(ValidationError, match="results"):
+        VacancyResponse.model_validate(payload)

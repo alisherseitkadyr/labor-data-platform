@@ -17,7 +17,7 @@ import structlog
 from labor_market.common.ids import new_run_id
 from labor_market.common.timeutils import day_bounds, today_source, utc_now
 from labor_market.config import IngestConfig
-from labor_market.errors import IngestError
+from labor_market.errors import IngestError, SourceUnavailableError
 from labor_market.ingest.client import SearchPage, TrudvsemClient
 from labor_market.ingest.regions import RegionRef, codes
 from labor_market.ingest.stats import RunStats
@@ -109,7 +109,7 @@ async def ingest_day(
     try:
         async with asyncio.timeout(config.run_timeout):
             _write_reference(writers[DATASET_REFERENCE], regions, meta)
-            await _walk_windows(
+            global_total = await _walk_windows(
                 day,
                 client=client,
                 config=config,
@@ -118,6 +118,7 @@ async def ingest_day(
                 meta=meta,
                 stats=run_stats,
             )
+            _raise_if_empty(run_stats, global_total)
     except TimeoutError as exc:
         for writer in writers.values():
             writer.discard()
@@ -149,7 +150,7 @@ async def _walk_windows(
     writer: RecordWriter,
     meta: RecordMeta,
     stats: RunStats,
-) -> None:
+) -> int | None:
     """Обойти сутки окнами, разбивая те, что не влезают в потолок выдачи."""
     start, end = day_bounds(day)
     root = Window(start, end)
@@ -196,6 +197,7 @@ async def _walk_windows(
             first_page=first,
             total=total,
             client=client,
+            config=config,
             writer=writer,
             meta=meta,
             stats=stats,
@@ -203,6 +205,7 @@ async def _walk_windows(
         )
 
     _check_region_coverage(global_total, region_totals, stats)
+    return global_total
 
 
 async def _drain_window(
@@ -211,20 +214,86 @@ async def _drain_window(
     first_page: SearchPage,
     total: int,
     client: TrudvsemClient,
+    config: IngestConfig,
     writer: RecordWriter,
     meta: RecordMeta,
     stats: RunStats,
     seen: dict[str, None],
 ) -> None:
-    """Выкачать все доступные страницы окна и записать их."""
-    _write_vacancies(first_page.raw_vacancies, writer=writer, meta=meta, stats=stats, seen=seen)
-    for offset in range(1, pages_for(total)):
-        page = await client.search(window, offset=offset)
-        stats.pages_fetched += 1
-        if page.total != total:
-            stats.total_drift += 1
-            log.info("ingest.total_drift", window=window.label, fixed=total, seen=page.total)
-        _write_vacancies(page.raw_vacancies, writer=writer, meta=meta, stats=stats, seen=seen)
+    """Выкачать все страницы окна и сверить результат с зафиксированным total.
+
+    Страницы качаются параллельно: total уже зафиксирован, значит их число
+    известно заранее и порядок не важен. Записываются они по возрастанию
+    offset, чтобы файл партиции не зависел от того, кто ответил первым.
+    """
+    window_seen: set[str] = set()
+    _write_vacancies(
+        first_page.raw_vacancies,
+        writer=writer,
+        meta=meta,
+        stats=stats,
+        seen=seen,
+        window_seen=window_seen,
+    )
+
+    offsets = range(1, pages_for(total))
+    batch_size = max(config.max_concurrency, 1)
+    for start in range(0, len(offsets), batch_size):
+        batch = offsets[start : start + batch_size]
+        for page in await _fetch_pages(client, window, batch):
+            stats.pages_fetched += 1
+            if page.total != total:
+                stats.total_drift += 1
+                log.info("ingest.total_drift", window=window.label, fixed=total, seen=page.total)
+            _write_vacancies(
+                page.raw_vacancies,
+                writer=writer,
+                meta=meta,
+                stats=stats,
+                seen=seen,
+                window_seen=window_seen,
+            )
+
+    _check_window_total(window, total, len(window_seen), stats)
+
+
+async def _fetch_pages(
+    client: TrudvsemClient, window: Window, offsets: Sequence[int]
+) -> list[SearchPage]:
+    """Забрать несколько страниц разом. Темп держит RateLimiter внутри клиента.
+
+    `return_exceptions=True` здесь не глушит ошибки, а наоборот: без него первое
+    исключение улетает наружу, пока остальные задачи ещё бегут, и их падения
+    оседают в «Task exception was never retrieved».
+    """
+    results = await asyncio.gather(
+        *(client.search(window, offset=offset) for offset in offsets), return_exceptions=True
+    )
+    pages: list[SearchPage] = []
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+        pages.append(result)
+    return pages
+
+
+def _check_window_total(window: Window, total: int, unique: int, stats: RunStats) -> None:
+    """Сверить, сколько уникальных записей окно реально отдало.
+
+    Недобор означает, что индекс источника сдвинулся между страницами и часть
+    записей уехала на уже прочитанную страницу — молча потерянные строки.
+    Перебор — что источник отдал больше, чем обещал: тоже сигнал о нестабильном
+    индексе, но данные при этом не теряются.
+    """
+    expected = min(total, MAX_RESULTS)
+    if unique < expected:
+        stats.record_loss(f"{window.label} недобор", expected, unique)
+        log.warning(
+            "ingest.window.undercount", window=window.label, expected=expected, written=unique
+        )
+    elif unique > expected:
+        stats.records_over_total += unique - expected
+        log.info("ingest.window.overcount", window=window.label, expected=expected, written=unique)
 
 
 def _write_vacancies(
@@ -234,13 +303,19 @@ def _write_vacancies(
     meta: RecordMeta,
     stats: RunStats,
     seen: dict[str, None],
+    window_seen: set[str],
 ) -> None:
     for vacancy in vacancies:
         stats.records_fetched += 1
         source_id = str(vacancy["id"])
+        if source_id in window_seen:
+            # Дубль внутри окна — источник переставил запись между страницами.
+            stats.duplicates_within_window += 1
+            continue
+        window_seen.add(source_id)
         if source_id in seen:
-            # Одна вакансия попадает в несколько окон после разбиения — это ожидаемо.
-            stats.duplicates += 1
+            # Дубль между окнами — перекрытие границ разбиения.
+            stats.duplicates_across_windows += 1
             continue
         seen[source_id] = None
         writer.write(
@@ -285,6 +360,17 @@ def _check_region_coverage(
     covered = sum(region_totals.values())
     if covered == global_total:
         return
+    if covered > global_total:
+        # Сумма по регионам больше глобальной: значит total уплыл за время
+        # прогона. Это дрейф источника, а не пропущенный регион, — в потери
+        # такое писать нельзя, иначе отчёт заполняется фантомами.
+        log.info(
+            "ingest.region_total_drift",
+            global_total=global_total,
+            covered=covered,
+            excess=covered - global_total,
+        )
+        return
     stats.record_loss(f"регионы вне справочника (покрыто {covered})", global_total, covered)
     log.warning(
         "ingest.region_coverage_mismatch",
@@ -293,6 +379,18 @@ def _check_region_coverage(
         missing=global_total - covered,
         regions=len(region_totals),
     )
+
+
+def _raise_if_empty(stats: RunStats, global_total: int | None) -> None:
+    """Источник обещал записи, но не отдал ни одной — это сбой, а не пустой день.
+
+    Молчаливый успех здесь опаснее падения: writer не тронет партицию, и на
+    диске останутся вчерашние данные под видом сегодняшних.
+    """
+    if stats.records_written == 0 and (global_total or 0) > 0:
+        raise SourceUnavailableError(
+            f"источник заявил {global_total} записей, но не отдал ни одной"
+        )
 
 
 async def bootstrap_regions(

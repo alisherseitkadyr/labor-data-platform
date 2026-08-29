@@ -41,14 +41,27 @@ def test_ingest_writes_partition_and_prints_stats(tmp_path: Path, regions_csv: P
 
 
 @respx.mock
-def test_empty_run_exits_with_error(tmp_path: Path, regions_csv: Path):
-    respx.get(BASE_URL).mock(return_value=httpx.Response(200, json=response([], total=0)))
+def test_empty_response_with_nonzero_total_exits_with_error(tmp_path: Path, regions_csv: Path):
+    """Проверку делает runner, CLI лишь показывает его ошибку."""
+    respx.get(BASE_URL).mock(return_value=httpx.Response(200, json=response([], total=900)))
     result = runner.invoke(
         app,
         ["ingest", "--date", "2026-08-27", "--out", str(tmp_path), "--rate", "0"],
         env=env(regions_csv),
     )
-    assert result.exit_code == 2
+    assert result.exit_code == 1
+    assert "не отдал ни одной" in result.stderr
+
+
+@respx.mock
+def test_genuinely_empty_day_succeeds(tmp_path: Path, regions_csv: Path):
+    respx.get(BASE_URL).mock(return_value=httpx.Response(200, json=response([], total=0)))
+    result = runner.invoke(
+        app,
+        ["ingest", "--date", "2026-08-27", "--out", str(tmp_path), "--rate", "0", "--log-json"],
+        env=env(regions_csv),
+    )
+    assert result.exit_code == 0, result.output
 
 
 def test_missing_user_agent_fails_loudly(tmp_path: Path, regions_csv: Path):
