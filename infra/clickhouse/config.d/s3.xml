@@ -1,6 +1,6 @@
 <clickhouse>
     <!-- Креденшелы MinIO лежат здесь, а не в dbt-моделях: модели пишут
-         s3(s3_bronze, filename = 'hh_vacancies/dt=2026-01-01/*.parquet')
+         s3(s3_bronze, filename = 'trudvsem_vacancies/dt=2026-01-01/*.parquet')
          и ключей не видят. Значения подставляются из окружения контейнера. -->
     <named_collections>
         <s3_bronze>

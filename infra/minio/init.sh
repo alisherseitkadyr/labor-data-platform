@@ -8,8 +8,9 @@ mc mb --ignore-existing "local/${S3_BUCKET}"
 mc version enable "local/${S3_BUCKET}" || true
 
 # Bronze неизменяем; слои silver/gold живут в ClickHouse, в S3 нужны только
-# префиксы для выгрузок и демо-сидов.
-for prefix in bronze/hh_vacancies bronze/nbk_rates _tmp; do
+# префиксы для выгрузок и демо-сидов. `_tmp` лежит РЯДОМ с bronze, а не внутри:
+# иначе glob `bronze/**/*.parquet` в ClickHouse подхватит недописанные части.
+for prefix in bronze/trudvsem_vacancies bronze/trudvsem_regions bronze/nbk_rates _tmp; do
   mc mb --ignore-existing "local/${S3_BUCKET}/${prefix}"
 done
 
