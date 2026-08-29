@@ -20,6 +20,11 @@ DEFAULT_RATE: Final = 5.0
 DEFAULT_MAX_ATTEMPTS: Final = 5
 DEFAULT_MAX_BACKOFF: Final = 60.0
 DEFAULT_MAX_DEPTH: Final = 12
+DEFAULT_BUCKET: Final = "kz-labor"
+DEFAULT_S3_REGION: Final = "us-east-1"
+DEFAULT_BRONZE_ROOT: Final = "bronze"
+DEFAULT_TMP_ROOT: Final = "_tmp"
+DEFAULT_ROWS_PER_FILE: Final = 50_000
 
 
 def _float(env: Mapping[str, str], key: str, default: float) -> float:
@@ -80,4 +85,38 @@ class IngestConfig:
             max_attempts=_int(src, "TRUDVSEM_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
             max_backoff=_float(src, "TRUDVSEM_MAX_BACKOFF", DEFAULT_MAX_BACKOFF),
             max_depth=_int(src, "TRUDVSEM_MAX_DEPTH", DEFAULT_MAX_DEPTH),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class S3Config:
+    """Доступ к MinIO. Ключи приходят только из окружения (.env), не из кода."""
+
+    bucket: str = DEFAULT_BUCKET
+    endpoint_url: str | None = None
+    access_key: str | None = None
+    secret_key: str | None = None
+    region: str = DEFAULT_S3_REGION
+    bronze_root: str = DEFAULT_BRONZE_ROOT
+    tmp_root: str = DEFAULT_TMP_ROOT
+    rows_per_file: int = DEFAULT_ROWS_PER_FILE
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
+        """Собрать конфиг хранилища из окружения."""
+        src = os.environ if env is None else env
+        bucket = src.get("S3_BUCKET", "").strip() or DEFAULT_BUCKET
+        rows_per_file = _int(src, "BRONZE_ROWS_PER_FILE", DEFAULT_ROWS_PER_FILE)
+        if rows_per_file < 1:
+            raise ConfigError(f"BRONZE_ROWS_PER_FILE должен быть >= 1, получено {rows_per_file}")
+        return cls(
+            bucket=bucket,
+            # Пустой endpoint означает настоящий AWS; для MinIO он обязателен.
+            endpoint_url=src.get("S3_ENDPOINT_URL", "").strip() or None,
+            access_key=src.get("AWS_ACCESS_KEY_ID", "").strip() or None,
+            secret_key=src.get("AWS_SECRET_ACCESS_KEY", "").strip() or None,
+            region=src.get("AWS_DEFAULT_REGION", "").strip() or DEFAULT_S3_REGION,
+            bronze_root=src.get("S3_BRONZE_ROOT", DEFAULT_BRONZE_ROOT).strip("/"),
+            tmp_root=src.get("S3_TMP_ROOT", DEFAULT_TMP_ROOT).strip("/"),
+            rows_per_file=rows_per_file,
         )

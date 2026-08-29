@@ -109,10 +109,18 @@ pretty = true
 module = "tests.*"
 strict = false
 
+# pyarrow не поставляет py.typed, стабов нет ни в пакете, ни в typeshed.
+# Глушим только отсутствие стабов: strict на нашем коде остаётся в силе.
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
+disable_error_code = ["import-untyped"]
+
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests"]
-addopts = "--strict-markers --strict-config -ra"
+# Интеграционные тесты требуют поднятого MinIO, поэтому в make test не входят.
+addopts = "--strict-markers --strict-config -ra -m 'not integration'"
 markers = [
     "integration: требует поднятой инфраструктуры (docker compose up)",
 ]

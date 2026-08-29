@@ -64,3 +64,33 @@ class WindowDepthExceededError(IngestError):
         super().__init__(f"глубина разбиения {depth} исчерпана на окне {window}")
         self.window = window
         self.depth = depth
+
+
+class StorageError(LaborMarketError):
+    """Базовая ошибка объектного хранилища."""
+
+
+class ObjectStoreError(StorageError):
+    """Операция с объектным хранилищем не удалась."""
+
+    def __init__(self, operation: str, key: str, detail: str) -> None:
+        super().__init__(f"{operation} {key}: {detail}")
+        self.operation = operation
+        self.key = key
+        self.detail = detail
+
+
+class PartitionCommitError(StorageError):
+    """Публикация партиции сорвалась после того, как коммит начался.
+
+    Целевая партиция при этом не имеет маркера `_SUCCESS`, то есть невалидна
+    для читателя. Данные прогона лежат в `_tmp` до повторного запуска.
+    """
+
+    def __init__(self, prefix: str, step: str, detail: str) -> None:
+        super().__init__(
+            f"партиция {prefix} не опубликована на шаге {step}: {detail}. "
+            "Маркер _SUCCESS не выставлен, партиция невалидна"
+        )
+        self.prefix = prefix
+        self.step = step
