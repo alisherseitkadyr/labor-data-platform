@@ -1,5 +1,7 @@
 """Иерархия исключений платформы. Голый Exception не используется."""
 
+from datetime import date
+
 
 class LaborMarketError(Exception):
     """Базовое исключение платформы."""
@@ -94,3 +96,21 @@ class PartitionCommitError(StorageError):
         )
         self.prefix = prefix
         self.step = step
+
+
+class FxError(LaborMarketError):
+    """Базовая ошибка загрузчика курсов."""
+
+
+class RatesUnavailableError(FxError):
+    """Фид не отдал курсов за дату.
+
+    Нацбанк отвечает HTTP 200 и на дату без данных: в теле остаётся валидный
+    `<rates>` с элементом `<info>` вместо `<item>`. Без явной проверки такой
+    ответ выглядит как успешно выгруженный пустой день.
+    """
+
+    def __init__(self, day: date, detail: str) -> None:
+        super().__init__(f"курсов за {day.isoformat()} нет: {detail}")
+        self.day = day
+        self.detail = detail

@@ -1,6 +1,7 @@
 """CLI целиком: от аргументов до объектов в хранилище. Сети нет — respx."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from typer.testing import CliRunner
 
 from labor_market import cli
 from labor_market.cli import app
+from labor_market.common.timeutils import today_fx
 from labor_market.config import S3Config
 from tests.fakes import FakeObjectStore
 from tests.ingest.factories import BASE_URL, response, vacancy
@@ -172,3 +174,98 @@ def test_s3_config_reads_endpoint_and_bucket_from_env():
     assert (config.bucket, config.endpoint_url) == ("kz-labor", "http://localhost:9000")
     # Пустой endpoint означает настоящий AWS, а не пустую строку в клиенте.
     assert S3Config.from_env({"S3_ENDPOINT_URL": ""}).endpoint_url is None
+
+
+RATES_PREFIX = "bronze/nbk_rates/dt=2026-08-18/"
+NBK_URL = "https://nbk.test/rss/get_rates.cfm"
+
+
+def nbk_env(regions_csv: Path) -> dict[str, str]:
+    return env(regions_csv) | {"NBK_RATES_URL": NBK_URL}
+
+
+def invoke_fx(regions_csv: Path, *args: str) -> Any:
+    return runner.invoke(app, ["fx", "--date", "2026-08-18", *args], env=nbk_env(regions_csv))
+
+
+def nbk_feed(name: str) -> httpx.Response:
+    body = (Path(__file__).parent / "fixtures" / "nbk" / f"{name}.xml").read_text(encoding="utf-8")
+    return httpx.Response(200, text=body)
+
+
+@respx.mock
+def test_fx_publishes_the_rates_partition(store: FakeObjectStore, regions_csv: Path):
+    respx.get(NBK_URL).mock(return_value=nbk_feed("business_day"))
+    result = invoke_fx(regions_csv, "--log-json")
+
+    assert result.exit_code == 0, result.output
+    summary: dict[str, Any] = json.loads(result.stdout)
+    assert summary["currencies"] == 48
+    assert summary["is_carried_forward_heuristic"] is False
+    assert summary["partitions"][0]["dataset"] == "nbk_rates"
+    assert store.head(RATES_PREFIX + "_SUCCESS") is not None
+    assert store.keys("_tmp/") == []
+
+
+@respx.mock
+@pytest.mark.usefixtures("store")
+def test_fx_skips_a_published_partition(regions_csv: Path):
+    respx.get(NBK_URL).mock(return_value=nbk_feed("business_day"))
+    assert invoke_fx(regions_csv, "--log-json").exit_code == 0
+
+    # Источник отвечал бы ошибкой — но до HTTP дело не доходит.
+    respx.get(NBK_URL).mock(return_value=httpx.Response(500))
+    result = invoke_fx(regions_csv)
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["skipped"] is True
+
+
+@respx.mock
+def test_fx_reports_a_date_without_rates(store: FakeObjectStore, regions_csv: Path):
+    respx.get(NBK_URL).mock(return_value=nbk_feed("no_data"))
+    result = invoke_fx(regions_csv)
+
+    assert result.exit_code == 1
+    assert "курсов за 2026-08-18 нет" in result.stderr
+    assert store.keys("bronze/") == []
+
+
+@respx.mock
+@pytest.mark.usefixtures("store")
+def test_fx_treats_a_future_date_without_rates_as_skipped(regions_csv: Path):
+    """Курса за ненаступившую дату не существует — это не сбой.
+
+    Иначе backfill, у которого хвост диапазона заезжает в будущее, краснеет
+    на пустом месте, и в фазе 5 Airflow вместе с ним.
+    """
+    respx.get(NBK_URL).mock(return_value=nbk_feed("no_data"))
+    future = (today_fx() + timedelta(days=3)).isoformat()
+    result = runner.invoke(app, ["fx", "--date", future], env=nbk_env(regions_csv))
+
+    assert result.exit_code == 0, result.output
+    summary = json.loads(result.stdout)
+    assert summary["skipped"] is True
+    assert "ещё не наступила" in summary["reason"]
+
+
+@respx.mock
+def test_fx_still_fails_when_a_past_date_has_no_rates(store: FakeObjectStore, regions_csv: Path):
+    """Пустое прошлое — другое дело: там курс обязан быть."""
+    respx.get(NBK_URL).mock(return_value=nbk_feed("no_data"))
+    past = (today_fx() - timedelta(days=3)).isoformat()
+    result = runner.invoke(app, ["fx", "--date", past], env=nbk_env(regions_csv))
+
+    assert result.exit_code == 1
+    assert "информации нет" in result.stderr
+    assert store.keys("bronze/") == []
+
+
+@respx.mock
+@pytest.mark.usefixtures("store")
+def test_today_without_rates_is_still_an_error(regions_csv: Path):
+    # Граница: сегодняшняя дата уже наступила, значит пустота — сбой.
+    respx.get(NBK_URL).mock(return_value=nbk_feed("no_data"))
+    result = runner.invoke(app, ["fx", "--date", today_fx().isoformat()], env=nbk_env(regions_csv))
+
+    assert result.exit_code == 1

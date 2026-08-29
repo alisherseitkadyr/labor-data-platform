@@ -8,9 +8,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from labor_market.bronze.records import RecordMeta, build_record
 from labor_market.bronze.schema import REGIONS, VACANCIES
 from labor_market.bronze.writer import ParquetPartitionWriter
-from labor_market.ingest.runner import RecordMeta, build_record
 from labor_market.storage.partition import PartitionLayout, PartitionPublisher
 from tests.fakes import FakeObjectStore
 

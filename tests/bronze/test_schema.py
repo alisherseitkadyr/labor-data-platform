@@ -5,8 +5,8 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from labor_market.bronze.records import RecordMeta, build_record
 from labor_market.bronze.schema import VACANCIES_SCHEMA, project_region, project_vacancy
-from labor_market.ingest.runner import RecordMeta, build_record
 
 META = RecordMeta(
     source="trudvsem",

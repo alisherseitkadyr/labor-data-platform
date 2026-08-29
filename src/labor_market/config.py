@@ -25,6 +25,7 @@ DEFAULT_S3_REGION: Final = "us-east-1"
 DEFAULT_BRONZE_ROOT: Final = "bronze"
 DEFAULT_TMP_ROOT: Final = "_tmp"
 DEFAULT_ROWS_PER_FILE: Final = 50_000
+DEFAULT_NBK_URL: Final = "https://nationalbank.kz/rss/get_rates.cfm"
 
 
 def _float(env: Mapping[str, str], key: str, default: float) -> float:
@@ -119,4 +120,27 @@ class S3Config:
             bronze_root=src.get("S3_BRONZE_ROOT", DEFAULT_BRONZE_ROOT).strip("/"),
             tmp_root=src.get("S3_TMP_ROOT", DEFAULT_TMP_ROOT).strip("/"),
             rows_per_file=rows_per_file,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class FxConfig:
+    """Фид курсов Нацбанка РК. Авторизации нет, секретов нет."""
+
+    base_url: str = DEFAULT_NBK_URL
+    user_agent: str = DEFAULT_USER_AGENT
+    request_timeout: float = DEFAULT_REQUEST_TIMEOUT
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
+    max_backoff: float = DEFAULT_MAX_BACKOFF
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
+        """Собрать конфиг загрузчика курсов из окружения."""
+        src = os.environ if env is None else env
+        return cls(
+            base_url=src.get("NBK_RATES_URL", DEFAULT_NBK_URL).strip() or DEFAULT_NBK_URL,
+            user_agent=src.get("NBK_USER_AGENT", "").strip() or DEFAULT_USER_AGENT,
+            request_timeout=_float(src, "NBK_REQUEST_TIMEOUT", DEFAULT_REQUEST_TIMEOUT),
+            max_attempts=_int(src, "NBK_MAX_ATTEMPTS", DEFAULT_MAX_ATTEMPTS),
+            max_backoff=_float(src, "NBK_MAX_BACKOFF", DEFAULT_MAX_BACKOFF),
         )

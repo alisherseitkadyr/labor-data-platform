@@ -63,6 +63,9 @@ FLAGS ?=
 ingest: .env ## Забрать вакансии за дату в bronze (make ingest DATE=2026-08-27)
 	set -a && . ./.env && set +a && $(UV) run labor-market ingest --date $(DATE) $(FLAGS)
 
+fx: .env ## Забрать курсы Нацбанка РК за дату (make fx DATE=2026-08-27)
+	set -a && . ./.env && set +a && $(UV) run labor-market fx --date $(DATE) $(FLAGS)
+
 ##@ Прочее
 
 .env: ## Создать .env из шаблона, если его нет
@@ -73,4 +76,4 @@ help: ## Показать этот список
 	/^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 } \
 	/^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
 
-.PHONY: up up-core down ps logs clean install fmt lint typecheck test test-integration check ingest help
+.PHONY: up up-core down ps logs clean install fmt lint typecheck test test-integration check ingest fx help

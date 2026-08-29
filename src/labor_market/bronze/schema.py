@@ -13,6 +13,7 @@ metadata отделены префиксом `_`.
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Final
 
 import pyarrow as pa
@@ -26,6 +27,12 @@ DATASET_RATES: Final = "nbk_rates"
 # Разбираем их тем же парсером, что и pydantic-модели, чтобы правила совпадали.
 _SOURCE_DATE: Final[TypeAdapter[date | None]] = TypeAdapter(date | None)
 _SOURCE_TIMESTAMP: Final[TypeAdapter[datetime | None]] = TypeAdapter(datetime | None)
+
+# Деньги — decimal, не float. Все `quant` у Нацбанка степени десяти,
+# поэтому деление точное и округление ниже ничего не теряет.
+RATE_PRECISION: Final = 18
+RATE_SCALE: Final = 6
+_RATE_QUANTUM: Final = Decimal(1).scaleb(-RATE_SCALE)
 
 Projector = Callable[[Mapping[str, Any]], dict[str, Any]]
 
@@ -147,12 +154,62 @@ VACANCIES: Final = BronzeDataset(
     bounds_column="date_modify",
 )
 
+RATES_SCHEMA: Final = pa.schema(
+    [
+        pa.field("rate_date", pa.date32(), nullable=False),
+        pa.field("currency", pa.string(), nullable=False),
+        pa.field("rate_to_kzt", pa.decimal128(RATE_PRECISION, RATE_SCALE), nullable=False),
+        # Имя с суффиксом намеренное: это вывод ingest, а не факт источника,
+        # и в silver это должно быть видно по имени колонки.
+        pa.field("is_carried_forward_heuristic", pa.bool_(), nullable=False),
+        # Сырые поля фида рядом с посчитанными: silver может пересчитать сам.
+        pa.field("rate_raw", pa.decimal128(RATE_PRECISION, RATE_SCALE), nullable=False),
+        pa.field("quant", pa.int32(), nullable=False),
+        # `index` и `change` — ключевые слова и просто мутные имена в SQL.
+        pa.field("rate_index", pa.string()),
+        pa.field("rate_change", pa.decimal128(RATE_PRECISION, RATE_SCALE)),
+        pa.field("fullname", pa.string()),
+        *_META_FIELDS,
+    ]
+)
+
+
+def project_rate(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Развернуть курс на колонки схемы."""
+    return {
+        "rate_date": date.fromisoformat(str(record["rate_date"])),
+        "currency": str(record["title"]),
+        "rate_to_kzt": _rate(record["rate_to_kzt"]),
+        "is_carried_forward_heuristic": bool(record["is_carried_forward_heuristic"]),
+        "rate_raw": _rate(record["description"]),
+        "quant": int(record["quant"]),
+        "rate_index": _text(record.get("index")) or None,
+        "rate_change": None if record.get("change") is None else _rate(record["change"]),
+        "fullname": _text(record.get("fullname")),
+        **project_meta(record),
+    }
+
+
 REGIONS: Final = BronzeDataset(
     name=DATASET_REGIONS,
     source="trudvsem",
     schema=REGIONS_SCHEMA,
     project=project_region,
 )
+
+
+RATES: Final = BronzeDataset(
+    name=DATASET_RATES,
+    source="nbk",
+    schema=RATES_SCHEMA,
+    project=project_rate,
+    bounds_column="rate_date",
+)
+
+
+def _rate(value: Any) -> Decimal:
+    """Курс в Decimal нужной шкалы. Float здесь запрещён — это деньги."""
+    return Decimal(str(value)).quantize(_RATE_QUANTUM)
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:

@@ -131,6 +131,55 @@ market as it looked back then. Records keep both dates so downstream models can
 tell them apart: `date_modify` (from the source), `_observed_date` (when we saw
 it) and `_is_backfill`. Treat only same-day runs as true daily snapshots.
 
+## FX rates
+
+```bash
+make fx DATE=2026-08-18     # s3://kz-labor/bronze/nbk_rates/dt=2026-08-18/
+```
+
+Daily official rates from the National Bank of Kazakhstan, needed because
+trudvsem salaries arrive in roubles and invariant 5 converts them at the rate of
+the **posting date**, not today's. The feed is XML
+(`get_rates.cfm?fdate=DD.MM.YYYY`), parsed with the stdlib ElementTree — no
+extra dependency for one document.
+
+Each row keeps both the computed and the raw values: `rate_to_kzt` and
+`is_carried_forward_heuristic` next to `rate_raw`, `quant`, `rate_index` and
+`rate_change`. Silver can recompute from the raw columns if a rule here turns
+out to be wrong.
+
+**`quant` is a divisor.** The feed publishes what *N* units of a currency cost
+in tenge, and *N* is not always 1: the dram is quoted per 10, the dong per 1000.
+`rate_to_kzt = rate_raw / quant`. Skipping that division inflates the rate by
+exactly `quant`. Money is `decimal128(18,6)`, never a float; every `quant` the
+feed uses is a power of ten, so the division is exact.
+
+### Failure modes: the rates feed
+
+Three behaviours, all verified against the live feed rather than documentation:
+
+- **A date with no data still returns HTTP 200** and a well-formed `<rates>`
+  document — with `<info>на выбранную дату информации нет.</info>` where the
+  `<item>` elements would be. Treated as an explicit error, because an empty
+  partition published as a success is worse than a failed run.
+- **A malformed `fdate` returns HTTP 200 with a JSON body**, not XML. The same
+  trap as trudvsem, in a different costume; it surfaces as a schema error.
+- **There is no such thing as a weekend with no rate.** The feed substitutes the
+  last available rates itself and echoes the requested date back in `<date>`,
+  so that field proves nothing.
+
+That last one is why `is_carried_forward_heuristic` carries its suffix: it is a
+conclusion drawn by ingest, not a fact the source states. The rule is
+**day-level** — the day is marked carried forward when *every* currency reports
+a zero change. A single currency can genuinely hold still; forty-eight cannot.
+Measured on the live feed: 0 of 48 frozen on Tue 18 Aug, 8 of 48 on Fri 14 Aug,
+48 of 48 on Sun 16 Aug and Mon 17 Aug. A per-currency rule would have falsely
+flagged those eight on the Friday, which is exactly what the day-level rule and
+its test fixture guard against.
+
+Rates share the partition machinery described above, so the commit sequence,
+the `--force` / skip behaviour and the `_SUCCESS` marker are identical.
+
 ## Decisions
 
 Why hh.ru was dropped, why not enbek.kz, and the source quirks that shaped the

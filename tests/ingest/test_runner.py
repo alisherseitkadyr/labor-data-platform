@@ -12,6 +12,7 @@ import pyarrow.parquet as pq
 import pytest
 import respx
 
+from labor_market.bronze.records import RecordMeta, build_record
 from labor_market.bronze.writer import ParquetPartitionWriter
 from labor_market.cli import BRONZE_DATASETS
 from labor_market.config import IngestConfig
@@ -21,9 +22,7 @@ from labor_market.ingest.regions import RegionRef
 from labor_market.ingest.runner import (
     DATASET_REFERENCE,
     DATASET_VACANCIES,
-    RecordMeta,
     bootstrap_regions,
-    build_record,
     ingest_day,
 )
 from labor_market.ingest.window import Action, Window
