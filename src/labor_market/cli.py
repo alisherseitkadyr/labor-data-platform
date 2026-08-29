@@ -110,7 +110,7 @@ def bootstrap_regions_command(
     rate: Annotated[float, typer.Option("--rate", help="Запросов в секунду")] = 5.0,
     log_json: Annotated[bool | None, typer.Option("--log-json/--log-text")] = None,
 ) -> None:
-    """Собрать справочник регионов из ленты. Разовая операция: дальше файл коммитится."""
+    """Собрать справочник регионов перебором кодов. Разовая операция: файл коммитится."""
     configure_logging(json_logs=log_json)
     try:
         config = replace(IngestConfig.from_env(), requests_per_second=rate)

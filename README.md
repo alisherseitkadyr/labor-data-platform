@@ -32,8 +32,15 @@ The API reports `meta.total` in full but serves at most 10 000 records:
 `offset` is a page number and the request fails once `offset * limit >= 10_000`.
 A day window that exceeds that is split by region first — `region_code` accepts
 exactly one value, so this is a fan-out rather than a binary split — and then in
-half by time, down to one hour. Whatever still does not fit is reported as an
-explicit loss in the run statistics rather than silently dropped.
+half by time, down to one hour. The hour is a deliberate floor, not a technical
+one — the API accepts second-level bounds, but an hour-long window that still
+overflows means a bulk import, and chasing it further costs more requests than
+the tail is worth. Whatever does not fit is reported as an explicit loss in the
+run statistics rather than silently dropped.
+
+Both API bounds are inclusive, so the right edge of every window is requested as
+`end - 1s`. Without that a record modified exactly at midnight lands in two
+partitions at once, where per-run deduplication cannot see it.
 
 Two source behaviours are worth knowing:
 

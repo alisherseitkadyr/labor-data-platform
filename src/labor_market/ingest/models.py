@@ -9,8 +9,9 @@ ValidationError с именем поля, а не тихо испорченны�
 """
 
 from datetime import date, datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class TrudvsemModel(BaseModel):
@@ -93,9 +94,10 @@ class VacancyEntry(TrudvsemModel):
 
 
 class Results(TrudvsemModel):
-    # Без default: пропавший или переименованный ключ обязан ломать валидацию,
-    # а не превращаться в пустую успешную выгрузку.
-    vacancies: list[VacancyEntry]
+    # Пустой день источник отдаёт как "results": {} — без ключа вовсе, поэтому
+    # безусловно обязательным его сделать нельзя. Обязательность проверяется
+    # в VacancyResponse и только когда meta.total > 0.
+    vacancies: list[VacancyEntry] = Field(default_factory=list)
 
 
 class Meta(TrudvsemModel):
@@ -114,3 +116,26 @@ class VacancyResponse(TrudvsemModel):
     request: ApiRequest | None = None
     meta: Meta
     results: Results
+
+    @model_validator(mode="before")
+    @classmethod
+    def _vacancies_required_when_total_positive(cls, data: Any) -> Any:
+        """Источник обещал записи, но не прислал сам ключ — это слом контракта.
+
+        Отличаем отсутствие ключа от пустого списка: при total=0 ключа нет
+        штатно, а при total>0 его пропажа означает переименование поля,
+        и молчаливая пустая выгрузка тут опаснее падения.
+        """
+        if not isinstance(data, dict):
+            return data
+        results = data.get("results")
+        meta = data.get("meta")
+        if not isinstance(results, dict) or not isinstance(meta, dict):
+            return data
+        total = meta.get("total")
+        if "vacancies" not in results and isinstance(total, int) and total > 0:
+            raise ValueError(
+                f"results.vacancies отсутствует при meta.total={total}: "
+                "источник переименовал или убрал коллекцию"
+            )
+        return data

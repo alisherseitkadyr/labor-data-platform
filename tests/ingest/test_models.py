@@ -68,6 +68,21 @@ def test_missing_vacancies_key_is_a_contract_break():
         VacancyResponse.model_validate(payload)
 
 
+def test_empty_day_without_vacancies_key_is_valid():
+    """Пустой день источник отдаёт как results: {} — падать тут не на чем."""
+    parsed = VacancyResponse.model_validate(
+        {"status": "200", "request": {"api": "v1"}, "meta": {"total": 0}, "results": {}}
+    )
+    assert parsed.meta.total == 0
+    assert parsed.results.vacancies == []
+
+
+def test_empty_list_with_positive_total_is_allowed():
+    """Пустая страница при непустом total — забота runner'а, а не валидации."""
+    parsed = VacancyResponse.model_validate(response([], total=500))
+    assert parsed.results.vacancies == []
+
+
 def test_renamed_collection_is_a_contract_break():
     payload = response([vacancy("a")], total=1)
     payload["results"]["items"] = payload["results"].pop("vacancies")
