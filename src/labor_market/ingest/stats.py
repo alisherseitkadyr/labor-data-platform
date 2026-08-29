@@ -46,9 +46,14 @@ class RunStats:
         return (self.finished_at - self.started_at).total_seconds()
 
     def record_loss(self, window_label: str, found: int, limit: int) -> None:
-        """Зафиксировать окно, из которого источник физически не отдаст всё."""
+        """Зафиксировать окно, из которого источник физически не отдаст всё.
+
+        В метку идут оба числа. Без второго по отчёту не отличить потерю
+        в три записи из тысячи от потери в половину окна, а это разница
+        между дрейфом живого индекса и настоящим багом.
+        """
         self.estimated_loss += max(found - limit, 0)
-        self.lost_windows.append(f"{window_label} found={found}")
+        self.lost_windows.append(f"{window_label} found={found} got={limit}")
 
     def as_log_kwargs(self) -> dict[str, Any]:
         """Плоский словарь для structlog — Counter'ы в JSON не сериализуются."""

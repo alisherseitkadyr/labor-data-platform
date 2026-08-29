@@ -154,6 +154,24 @@ in tenge, and *N* is not always 1: the dram is quoted per 10, the dong per 1000.
 exactly `quant`. Money is `decimal128(18,6)`, never a float; every `quant` the
 feed uses is a power of ten, so the division is exact.
 
+### One currency, not many
+
+Measured on the published partition for 2026-08-27: **34 772 of 34 772 rows carry
+`currency = «руб.»`. One hundred per cent, not ninety-nine.** Spot checks on four
+other dates in the range return the same single value on every row.
+
+So the conversion this platform performs is real but *single-currency*:
+roubles to tenge at the rate of the posting date, per invariant 5. It is not
+multi-currency support, and the models will not pretend otherwise — there is no
+currency dimension to speak of, and the FX join degenerates to one rate lookup
+per date. The other 47 currencies the feed publishes are stored because they
+cost nothing to keep and because the day trudvsem starts quoting a second
+currency, the pipeline should already have the rate rather than need a backfill.
+
+`currency` is nevertheless a column rather than a constant: the day that
+assumption breaks, it must break loudly in the data, not silently in a model
+that hardcoded roubles.
+
 ### Failure modes: the rates feed
 
 Three behaviours, all verified against the live feed rather than documentation:
@@ -179,6 +197,47 @@ its test fixture guard against.
 
 Rates share the partition machinery described above, so the commit sequence,
 the `--force` / skip behaviour and the `_SUCCESS` marker are identical.
+
+## Backfilling a range
+
+```bash
+make backfill START=2026-07-28 END=2026-08-27              # ingest + fx per date
+make backfill START=2026-07-28 END=2026-08-27 TARGETS=fx   # rates only
+make backfill START=2026-07-28 END=2026-08-27 FLAGS=--force
+```
+
+Sequential by design: the source is rate-limited and a day is already split into
+many windows, so there is nothing to gain from running dates in parallel and a
+throttle to run into.
+
+**A failed date does not stop the range.** Over a month of dates something will
+fail — a source timeout, a network blip, a date the feed has no data for — and
+losing the other thirty runs to one of them is not acceptable. Every date is
+attempted, failures are collected, and the run ends with the list and a non-zero
+exit code so Airflow and CI see a failure rather than "mostly fine":
+
+```
+[  1/  4] 2026-08-30 fx      готово rows=48
+[  2/  4] 2026-08-31 fx      готово rows=48
+[  3/  4] 2026-09-01 fx      ОШИБКА (код 1)
+          | fx не выполнен: курсов за 2026-09-01 нет: на выбранную дату информации нет.
+[  4/  4] 2026-09-02 fx      ОШИБКА (код 1)
+
+backfill 2026-08-30..2026-09-02: готово 2, пропущено 0, неудачно 2
+неудачные:
+  2026-09-01 fx
+  2026-09-02 fx
+```
+
+Because published partitions are skipped by default, **rerunning a backfill
+retries only what did not land** — the finished dates cost one `HEAD` each and
+no source traffic. That makes the repeat run cheap enough to be the normal
+recovery procedure.
+
+`scripts/backfill.sh` deliberately does not run under `set -e`, which would
+abort the loop on the first failing date. Ctrl-C is trapped so it kills the
+whole range rather than just the date in flight, and an out-of-order or
+non-ISO range fails with exit code 2 before the source is touched at all.
 
 ## Decisions
 

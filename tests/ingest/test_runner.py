@@ -25,6 +25,7 @@ from labor_market.ingest.runner import (
     bootstrap_regions,
     ingest_day,
 )
+from labor_market.ingest.stats import RunStats
 from labor_market.ingest.window import Action, Window
 from labor_market.storage.partition import PartitionLayout, PartitionPublisher
 from tests.fakes import FakeObjectStore
@@ -703,3 +704,12 @@ async def test_failed_publish_does_not_leave_staging_of_other_datasets(
     assert store.keys("_tmp/trudvsem_vacancies/") != []
     assert store.keys("_tmp/trudvsem_regions/") == []
     assert not any(key.endswith("_SUCCESS") for key in store.keys("bronze/"))
+
+
+def test_loss_label_carries_both_numbers():
+    """По метке должно быть видно масштаб недобора, а не только заявленный total."""
+    stats = RunStats("run-1", DAY, started_at=NOW)
+    stats.record_loss("окно недобор", 1773, 1770)
+
+    assert stats.lost_windows == ["окно недобор found=1773 got=1770"]
+    assert stats.estimated_loss == 3
